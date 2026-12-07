@@ -73,6 +73,7 @@ struct ThreeOneOSFiveApp: App {
     @AppStorage("PantherNotificationIntroSeen") private var notificationIntroSeen = false
     @State private var showAttribution = false
     @State private var updateOffer: AppUpdateChecker.Offer?
+    @StateObject private var versionGate = PantherVersionGate()
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -97,7 +98,9 @@ struct ThreeOneOSFiveApp: App {
             ZStack {
                 Color.black.ignoresSafeArea()
                 Group {
-                    if pantherSession.role == nil {
+                    if versionGate.updateRequired {
+                        PantherMandatoryUpdateView(downloadURL: versionGate.downloadURL)
+                    } else if pantherSession.role == nil {
                         PantherLoginView(session: pantherSession)
                     } else {
                         ContentView()
@@ -154,8 +157,17 @@ struct ThreeOneOSFiveApp: App {
                 )
             }
             .task {
-                await Task.yield()
-                await pantherSession.restoreSavedKey()
+                await versionGate.check()
+                if !versionGate.updateRequired {
+                    await pantherSession.restoreSavedKey()
+                }
+            }
+            .task {
+                while !Task.isCancelled {
+                    if scenePhase == .active { await versionGate.check() }
+                    do { try await Task.sleep(nanoseconds: 30_000_000_000) }
+                    catch { break }
+                }
             }
             .onAppear {
                 if !showOnboarding && pantherSession.role != nil {
@@ -182,7 +194,12 @@ struct ThreeOneOSFiveApp: App {
                 }
             }
             .onChange(of: scenePhase) { phase in
-                if phase == .active { Task { await pantherSession.revalidate() } }
+                if phase == .active {
+                    Task {
+                        await versionGate.check()
+                        if !versionGate.updateRequired { await pantherSession.revalidate() }
+                    }
+                }
             }
             .onChange(of: pantherSession.role) { newRole in
                 if newRole == nil {
@@ -452,6 +469,87 @@ enum PantherExpiryReminder {
     }
 }
 
+
+// MARK: - Control remoto de compilaciones (independiente de las keys)
+@MainActor
+final class PantherVersionGate: ObservableObject {
+    @Published private(set) var updateRequired = false
+    @Published private(set) var downloadURL: URL?
+
+    static var buildNumber: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+    }
+
+    private var checking = false
+    private var baseURL: String {
+        (Bundle.main.object(forInfoDictionaryKey: "PantherAPIBaseURL") as? String
+         ?? "https://panther-servidor.onrender.com")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
+    func check() async {
+        guard !checking, let url = URL(string: baseURL + "/v1/app/version"),
+              url.scheme == "https" else { return }
+        checking = true
+        defer { checking = false }
+        do {
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 15
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            request.setValue(Self.buildNumber, forHTTPHeaderField: "X-App-Build")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else { return }
+            let policy = try JSONDecoder().decode(PantherRemoteVersionPolicy.self, from: data)
+            // Si la comprobación falla, conservamos la última decisión conocida.
+            updateRequired = policy.update_required
+            if let link = URL(string: policy.download_url),
+               link.scheme == "https" {
+                downloadURL = link
+            } else {
+                downloadURL = URL(string: "https://t.me/+6L89Qcso3w9kN2Yx")
+            }
+        } catch {
+            print("No se pudo consultar la versión: \\(error.localizedDescription)")
+        }
+    }
+}
+
+private struct PantherRemoteVersionPolicy: Decodable {
+    let update_required: Bool
+    let download_url: String
+}
+
+private struct PantherMandatoryUpdateView: View {
+    let downloadURL: URL?
+    var body: some View {
+        VStack(spacing: 24) {
+            Image(systemName: "arrow.down.app.fill")
+                .font(.system(size: 62))
+                .foregroundStyle(.cyan)
+            Text("ACTUALIZACIÓN OBLIGATORIA")
+                .font(.title2.bold())
+                .multilineTextAlignment(.center)
+            Text("Esta versión de Panther iOS ya no está autorizada. Descarga la nueva versión para continuar. Tu key y el tiempo restante se conservarán.")
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.white.opacity(0.8))
+            if let downloadURL {
+                Link(destination: downloadURL) {
+                    Text("Descargar nueva versión")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding()
+                        .background(Color.cyan, in: RoundedRectangle(cornerRadius: 14))
+                        .foregroundStyle(.black)
+                }
+            }
+        }
+        .padding(28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.ignoresSafeArea())
+        .statusBarHidden(true)
+    }
+}
+
 // MARK: - Panther iOS license API (Lovable)
 @MainActor
 final class PantherSession: ObservableObject {
@@ -524,6 +622,7 @@ final class PantherSession: ObservableObject {
         request.httpMethod = "POST"
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(PantherVersionGate.buildNumber, forHTTPHeaderField: "X-App-Build")
         request.httpBody = try JSONSerialization.data(withJSONObject: ["key": key, "device_id": deviceID])
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else {
@@ -542,6 +641,7 @@ final class PantherSession: ObservableObject {
         case "expired": return "La key ha vencido."
         case "not_activated": return "La key aún no está activada."
         case "invalid_request": return "La key o el identificador del dispositivo no es válido."
+        case "UPDATE_REQUIRED": return "Debes instalar la nueva versión para continuar."
         default: return "El servidor rechazó la solicitud (HTTP \(status))."
         }
     }
@@ -555,6 +655,7 @@ final class PantherSession: ObservableObject {
         request.httpMethod = "GET"
         request.timeoutInterval = 25
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue(PantherVersionGate.buildNumber, forHTTPHeaderField: "X-App-Build")
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw PantherAPIError.message("Respuesta HTTP no válida.") }
         return (data, http.statusCode)
@@ -587,7 +688,7 @@ final class PantherSession: ObservableObject {
         do {
             let (data, status) = try await post("/v1/activate", key: enteredKey)
             guard (200...299).contains(status) else {
-                errorMessage = message(data, status: status)
+                errorMessage = status == 426 ? "Actualización obligatoria. Abre de nuevo la aplicación para consultar la versión." : message(data, status: status)
                 return
             }
             let result = try JSONDecoder().decode(PantherActivationResponse.self, from: data)
@@ -617,8 +718,11 @@ final class PantherSession: ObservableObject {
         do {
             let (data, status) = try await post("/v1/activate", key: activeKey)
             guard (200...299).contains(status) else {
-                let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-                signOut(expired: (obj?["error"] as? String) == "expired")
+                if status == 426 { return } // Nunca borrar la licencia por una actualización obligatoria.
+                if status == 401 || status == 403 {
+                    let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                    signOut(expired: (obj?["error"] as? String) == "expired")
+                }
                 return
             }
             let result = try JSONDecoder().decode(PantherActivationResponse.self, from: data)
