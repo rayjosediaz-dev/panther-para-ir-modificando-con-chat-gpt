@@ -99,7 +99,7 @@ struct ThreeOneOSFiveApp: App {
                 Color.black.ignoresSafeArea()
                 Group {
                     if versionGate.updateRequired {
-                        PantherMandatoryUpdateView(downloadURL: versionGate.downloadURL)
+                        PantherMandatoryUpdateView(downloadURL: versionGate.downloadURL, ipa: versionGate.ipa)
                     } else if pantherSession.role == nil {
                         PantherLoginView(session: pantherSession)
                     } else {
@@ -475,6 +475,7 @@ enum PantherExpiryReminder {
 final class PantherVersionGate: ObservableObject {
     @Published private(set) var updateRequired = false
     @Published private(set) var downloadURL: URL?
+    @Published private(set) var ipa: PantherReleaseIPA?
 
     static var buildNumber: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
@@ -502,25 +503,33 @@ final class PantherVersionGate: ObservableObject {
             let policy = try JSONDecoder().decode(PantherRemoteVersionPolicy.self, from: data)
             // Si la comprobación falla, conservamos la última decisión conocida.
             updateRequired = policy.update_required
-            if let link = URL(string: policy.download_url),
-               link.scheme == "https" {
-                downloadURL = link
-            } else {
-                downloadURL = URL(string: "https://t.me/+6L89Qcso3w9kN2Yx")
-            }
+            ipa = policy.ipa
+            downloadURL = policy.ipa == nil ? nil : URL(string: baseURL + "/v1/app/ipa")
         } catch {
             print("No se pudo consultar la versión: \(error.localizedDescription)")
         }
     }
 }
 
+struct PantherReleaseIPA: Decodable {
+    let filename: String
+    let size_bytes: Int64
+}
+
 private struct PantherRemoteVersionPolicy: Decodable {
     let update_required: Bool
     let download_url: String
+    let ipa: PantherReleaseIPA?
 }
 
 private struct PantherMandatoryUpdateView: View {
     let downloadURL: URL?
+    let ipa: PantherReleaseIPA?
+    @State private var expanded = false
+    @State private var downloading = false
+    @State private var localFile: URL?
+    @State private var errorMessage: String?
+
     var body: some View {
         VStack(spacing: 24) {
             Image(systemName: "arrow.down.app.fill")
@@ -529,24 +538,82 @@ private struct PantherMandatoryUpdateView: View {
             Text("ACTUALIZACIÓN OBLIGATORIA")
                 .font(.title2.bold())
                 .multilineTextAlignment(.center)
-            Text("Esta versión de Panther iOS ya no está autorizada. Descarga la nueva versión para continuar. Tu key y el tiempo restante se conservarán.")
+            Text("Descarga la nueva versión de Panther iOS para continuar. Tu licencia conserva su vencimiento original.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.white.opacity(0.8))
-            if let downloadURL {
-                Link(destination: downloadURL) {
-                    Text("Descargar nueva versión")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding()
-                        .background(Color.cyan, in: RoundedRectangle(cornerRadius: 14))
-                        .foregroundStyle(.black)
+            Button {
+                expanded = true
+            } label: {
+                Text("Descargar nueva versión")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding()
+                    .background(Color.cyan, in: RoundedRectangle(cornerRadius: 14))
+                    .foregroundStyle(.black)
+            }
+            if expanded {
+                if let ipa, let downloadURL {
+                    VStack(spacing: 12) {
+                        Label(ipa.filename, systemImage: "doc.zipper")
+                        Text(ByteCountFormatter.string(fromByteCount: ipa.size_bytes, countStyle: .file))
+                            .font(.caption)
+                        if downloading {
+                            ProgressView("Descargando IPA…").tint(.cyan)
+                        } else if let localFile {
+                            ShareLink(item: localFile) {
+                                Label("Guardar o compartir IPA", systemImage: "square.and.arrow.up")
+                            }.foregroundStyle(.cyan)
+                        } else {
+                            Button("Descargar IPA") {
+                                Task { await download(downloadURL, expectedSize: ipa.size_bytes) }
+                            }.foregroundStyle(.cyan)
+                        }
+                    }
+                    .padding()
+                    .frame(maxWidth: .infinity)
+                    .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+                } else {
+                    Text("Todavía no hay una IPA publicada. Vuelve a comprobar en unos segundos.")
+                        .font(.caption)
+                        .multilineTextAlignment(.center)
                 }
             }
+            if let errorMessage {
+                Text(errorMessage).font(.caption).foregroundStyle(.orange)
+            }
         }
+        .foregroundStyle(.white)
         .padding(28)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black.ignoresSafeArea())
         .statusBarHidden(true)
+    }
+
+    @MainActor
+    private func download(_ url: URL, expectedSize: Int64) async {
+        guard !downloading else { return }
+        downloading = true
+        errorMessage = nil
+        defer { downloading = false }
+        do {
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 600
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            let (temporary, response) = try await URLSession.shared.download(for: request)
+            defer { try? FileManager.default.removeItem(at: temporary) }
+            guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+                throw URLError(.badServerResponse)
+            }
+            let size = try temporary.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard Int64(size) == expectedSize else { throw URLError(.cannotDecodeContentData) }
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let destination = folder.appendingPathComponent("Panther-iOS.ipa")
+            try FileManager.default.moveItem(at: temporary, to: destination)
+            localFile = destination
+        } catch {
+            errorMessage = "No se pudo descargar la IPA. Inténtalo de nuevo."
+        }
     }
 }
 
