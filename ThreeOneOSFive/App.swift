@@ -509,7 +509,7 @@ final class PantherVersionGate: ObservableObject {
                 downloadURL = URL(string: "https://t.me/+6L89Qcso3w9kN2Yx")
             }
         } catch {
-            print("No se pudo consultar la versión: \\(error.localizedDescription)")
+            print("No se pudo consultar la versión: \(error.localizedDescription)")
         }
     }
 }
