@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import CoreLocation
 import AVFoundation
 import Security
 import UserNotifications
@@ -69,6 +70,7 @@ struct ThreeOneOSFiveApp: App {
     @StateObject private var fileOperationCoordinator = FileOperationCoordinator()
     @AppStorage(AppLanguage.storageKey) private var languageCode = AppLanguage.english.rawValue
     @State private var showOnboarding = false
+    @State private var showKeyMenu = false
     @State private var showPantherNotificationIntro = false
     @AppStorage("PantherNotificationIntroSeen") private var notificationIntroSeen = false
     @State private var showAttribution = false
@@ -101,7 +103,33 @@ struct ThreeOneOSFiveApp: App {
                     if versionGate.updateRequired {
                         PantherMandatoryUpdateView(downloadURL: versionGate.downloadURL, ipa: versionGate.ipa)
                     } else if pantherSession.role == nil {
-                        PantherLoginView(session: pantherSession)
+                        ZStack {
+                            PantherCompassHomeView()
+                            if showKeyMenu {
+                                PantherLoginView(session: pantherSession)
+                                    .transition(.opacity)
+                                    .overlay(alignment: .topTrailing) {
+                                        Button {
+                                            withAnimation(.easeInOut(duration: 0.2)) { showKeyMenu = false }
+                                        } label: {
+                                            Image(systemName: "xmark.circle.fill")
+                                                .font(.system(size: 30))
+                                                .foregroundStyle(.white.opacity(0.85))
+                                                .padding(18)
+                                        }
+                                        .accessibilityLabel("Cerrar menú de Key")
+                                    }
+                                    .zIndex(2)
+                            }
+                        }
+                        .overlay {
+                            FourFingerTripleTapRecognizer {
+                                withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+                                    showKeyMenu = true
+                                }
+                            }
+                            .allowsHitTesting(true)
+                        }
                     } else {
                         ContentView()
                     }
@@ -1241,5 +1269,220 @@ private struct PantherEditionMenu: View {
             let image = try await session.galleryImage(item, game: game)
             if items.contains(where: { $0.id == item.id }) { images[item.id] = image }
         } catch { message = error.localizedDescription }
+    }
+}
+
+
+// MARK: - Brújula nativa integrada
+@MainActor
+private final class PantherCompassManager: NSObject, ObservableObject, CLLocationManagerDelegate {
+    @Published var heading: Double = 0
+    @Published var latitude: Double?
+    @Published var longitude: Double?
+    @Published var altitude: Double?
+    @Published var place = ""
+    @Published var permissionDenied = false
+
+    private let manager = CLLocationManager()
+    private let geocoder = CLGeocoder()
+
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.headingFilter = 1
+        manager.desiredAccuracy = kCLLocationAccuracyBest
+    }
+
+    func start() {
+        guard CLLocationManager.locationServicesEnabled() else {
+            permissionDenied = true
+            return
+        }
+        manager.requestWhenInUseAuthorization()
+        if CLLocationManager.headingAvailable() {
+            manager.startUpdatingHeading()
+        }
+        manager.startUpdatingLocation()
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        switch manager.authorizationStatus {
+        case .authorizedAlways, .authorizedWhenInUse:
+            permissionDenied = false
+            manager.startUpdatingLocation()
+            if CLLocationManager.headingAvailable() { manager.startUpdatingHeading() }
+        case .denied, .restricted:
+            permissionDenied = true
+            if CLLocationManager.headingAvailable() { manager.startUpdatingHeading() }
+        default:
+            break
+        }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
+        let value = newHeading.trueHeading >= 0 ? newHeading.trueHeading : newHeading.magneticHeading
+        heading = (value + 360).truncatingRemainder(dividingBy: 360)
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let location = locations.last else { return }
+        latitude = location.coordinate.latitude
+        longitude = location.coordinate.longitude
+        altitude = location.altitude
+        guard geocoder.isGeocoding == false else { return }
+        geocoder.reverseGeocodeLocation(location) { [weak self] marks, _ in
+            guard let mark = marks?.first else { return }
+            Task { @MainActor in
+                let city = mark.locality ?? mark.subAdministrativeArea ?? mark.administrativeArea ?? ""
+                let region = mark.administrativeArea ?? mark.country ?? ""
+                self?.place = [city, region].filter { !$0.isEmpty }.joined(separator: ", ")
+            }
+        }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        print("Panther compass location error: \(error.localizedDescription)")
+    }
+
+    var coordinateText: String {
+        guard let latitude, let longitude else { return "Buscando ubicación…" }
+        return Self.dms(latitude, positive: "N", negative: "S") + "   " +
+            Self.dms(longitude, positive: "E", negative: "O")
+    }
+
+    var altitudeText: String {
+        guard let altitude else { return "" }
+        return "\(Int((altitude * 3.28084).rounded())) pies de altitud"
+    }
+
+    private static func dms(_ value: Double, positive: String, negative: String) -> String {
+        let absolute = abs(value)
+        let degrees = Int(absolute)
+        let minuteValue = (absolute - Double(degrees)) * 60
+        let minutes = Int(minuteValue)
+        let seconds = Int(((minuteValue - Double(minutes)) * 60).rounded())
+        return "\(degrees)°\(minutes)′\(seconds)″ \(value >= 0 ? positive : negative)"
+    }
+}
+
+private struct PantherCompassHomeView: View {
+    @StateObject private var compass = PantherCompassManager()
+    private let directions = ["N", "NE", "E", "SE", "S", "SO", "O", "NO"]
+    private var direction: String { directions[Int((compass.heading / 45).rounded()) % 8] }
+
+    var body: some View {
+        GeometryReader { geo in
+            let diameter = min(geo.size.width * 0.84, geo.size.height * 0.43)
+            VStack(spacing: 0) {
+                Spacer(minLength: 24)
+                compassFace(size: diameter)
+                Spacer(minLength: 30)
+                Text("\(Int(compass.heading.rounded()) % 360)° \(direction)")
+                    .font(.system(size: min(geo.size.width * 0.155, 76), weight: .ultraLight, design: .rounded))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .padding(.bottom, 28)
+                Text(compass.coordinateText)
+                    .font(.system(size: 17, weight: .regular))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                if !compass.place.isEmpty {
+                    Text(compass.place).font(.system(size: 17)).foregroundStyle(.white).padding(.top, 8)
+                }
+                if !compass.altitudeText.isEmpty {
+                    Text(compass.altitudeText).font(.system(size: 17)).foregroundStyle(.white).padding(.top, 8)
+                }
+                if compass.permissionDenied {
+                    Text("Permite la ubicación en Ajustes para mostrar coordenadas y norte verdadero.")
+                        .font(.caption).multilineTextAlignment(.center)
+                        .foregroundStyle(.white.opacity(0.55)).padding(.horizontal, 30).padding(.top, 12)
+                }
+                Spacer(minLength: 30)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black.ignoresSafeArea())
+            .onAppear { compass.start() }
+        }
+        .statusBarHidden(true)
+        .preferredColorScheme(.dark)
+    }
+
+    private func compassFace(size: CGFloat) -> some View {
+        ZStack {
+            // Marcas y números giran según el rumbo medido por CoreLocation.
+            ZStack {
+                ForEach(0..<180, id: \.self) { index in
+                    Capsule()
+                        .fill(Color.white.opacity(index % 15 == 0 ? 1 : 0.88))
+                        .frame(width: index % 15 == 0 ? 2.5 : 1.15,
+                               height: index % 15 == 0 ? size * 0.065 : size * 0.045)
+                        .offset(y: -size * 0.405)
+                        .rotationEffect(.degrees(Double(index) * 2))
+                }
+                ForEach(Array(stride(from: 0, to: 360, by: 30)), id: \.self) { angle in
+                    Text("\(angle)")
+                        .font(.system(size: size * 0.052, weight: .regular))
+                        .foregroundStyle(.white)
+                        .offset(y: -size * 0.49)
+                        .rotationEffect(.degrees(Double(angle)))
+                }
+                ForEach(Array(zip(["N", "E", "S", "O"], [0.0, 90.0, 180.0, 270.0])), id: \.0) { item in
+                    Text(item.0)
+                        .font(.system(size: size * 0.09, weight: .regular))
+                        .foregroundStyle(.white)
+                        .offset(y: -size * 0.27)
+                        .rotationEffect(.degrees(item.1))
+                }
+            }
+            .rotationEffect(.degrees(-compass.heading))
+            Circle().fill(Color(white: 0.15)).frame(width: size * 0.30, height: size * 0.30)
+            Path { path in
+                path.move(to: CGPoint(x: size / 2, y: size * 0.23))
+                path.addLine(to: CGPoint(x: size / 2, y: size * 0.77))
+                path.move(to: CGPoint(x: size * 0.23, y: size / 2))
+                path.addLine(to: CGPoint(x: size * 0.77, y: size / 2))
+            }.stroke(Color.white.opacity(0.5), lineWidth: 0.7)
+            Rectangle().fill(Color.white).frame(width: 4, height: size * 0.22).offset(y: -size * 0.39)
+            Image(systemName: "triangle.fill")
+                .font(.system(size: size * 0.045))
+                .foregroundStyle(.red)
+                .offset(y: -size * 0.34)
+        }
+        .frame(width: size, height: size)
+        .animation(.easeOut(duration: 0.12), value: compass.heading)
+    }
+}
+
+// Reconoce exactamente tres toques simultáneos de cuatro dedos sin mostrar controles.
+private struct FourFingerTripleTapRecognizer: UIViewRepresentable {
+    let onRecognized: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onRecognized: onRecognized) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = true
+        let recognizer = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handle))
+        recognizer.numberOfTouchesRequired = 4
+        recognizer.numberOfTapsRequired = 3
+        recognizer.cancelsTouchesInView = false
+        recognizer.delegate = context.coordinator
+        view.addGestureRecognizer(recognizer)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.onRecognized = onRecognized
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var onRecognized: () -> Void
+        init(onRecognized: @escaping () -> Void) { self.onRecognized = onRecognized }
+        @objc func handle() { onRecognized() }
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
     }
 }
