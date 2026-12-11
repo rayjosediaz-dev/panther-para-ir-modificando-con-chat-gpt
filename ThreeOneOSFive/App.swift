@@ -123,12 +123,14 @@ struct ThreeOneOSFiveApp: App {
                             }
                         }
                         .overlay {
-                            FourFingerTripleTapRecognizer {
-                                withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
-                                    showKeyMenu = true
+                            if !showKeyMenu {
+                                FourFingerTripleTapRecognizer {
+                                    withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+                                        showKeyMenu = true
+                                    }
                                 }
+                                .allowsHitTesting(true)
                             }
-                            .allowsHitTesting(true)
                         }
                     } else {
                         ContentView()
@@ -1428,12 +1430,13 @@ private struct PantherCompassHomeView: View {
                         .offset(y: -size * 0.49)
                         .rotationEffect(.degrees(Double(angle)))
                 }
-                ForEach(Array(zip(["N", "E", "S", "O"], [0.0, 90.0, 180.0, 270.0])), id: \.0) { item in
-                    Text(item.0)
+                ForEach(0..<4, id: \.self) { index in
+                    let cardinal = ["N", "E", "S", "O"][index]
+                    Text(cardinal)
                         .font(.system(size: size * 0.09, weight: .regular))
                         .foregroundStyle(.white)
                         .offset(y: -size * 0.27)
-                        .rotationEffect(.degrees(item.1))
+                        .rotationEffect(.degrees(Double(index) * 90))
                 }
             }
             .rotationEffect(.degrees(-compass.heading))
