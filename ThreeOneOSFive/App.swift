@@ -1279,10 +1279,12 @@ private struct PantherEditionMenu: View {
 @MainActor
 private final class PantherCompassManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var heading: Double = 0
-    @Published var latitude: Double?
-    @Published var longitude: Double?
-    @Published var altitude: Double?
-    @Published var place = ""
+    // Ubicación original de referencia de la brújula. Se reemplaza automáticamente
+    // cuando CoreLocation obtiene una posición GPS válida.
+    @Published var latitude: Double? = 19.4352777778
+    @Published var longitude: Double? = -70.3891666667
+    @Published var altitude: Double? = 611.124
+    @Published var place = "Salcedo, Región Cibao Nordeste"
     @Published var permissionDenied = false
 
     private let manager = CLLocationManager()
@@ -1292,6 +1294,7 @@ private final class PantherCompassManager: NSObject, ObservableObject, CLLocatio
         super.init()
         manager.delegate = self
         manager.headingFilter = 1
+        manager.headingOrientation = .portrait
         manager.desiredAccuracy = kCLLocationAccuracyBest
     }
 
@@ -1322,6 +1325,8 @@ private final class PantherCompassManager: NSObject, ObservableObject, CLLocatio
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
+        // Ignora lecturas inválidas y prioriza el norte verdadero cuando está disponible.
+        guard newHeading.headingAccuracy >= 0 else { return }
         let value = newHeading.trueHeading >= 0 ? newHeading.trueHeading : newHeading.magneticHeading
         heading = (value + 360).truncatingRemainder(dividingBy: 360)
     }
@@ -1397,7 +1402,7 @@ private struct PantherCompassHomeView: View {
                     Text(compass.altitudeText).font(.system(size: 17)).foregroundStyle(.white).padding(.top, 8)
                 }
                 if compass.permissionDenied {
-                    Text("Permite la ubicación en Ajustes para mostrar coordenadas y norte verdadero.")
+                    Text("Permite la ubicación en Ajustes para actualizar coordenadas y altitud en tiempo real.")
                         .font(.caption).multilineTextAlignment(.center)
                         .foregroundStyle(.white.opacity(0.55)).padding(.horizontal, 30).padding(.top, 12)
                 }
@@ -1448,10 +1453,12 @@ private struct PantherCompassHomeView: View {
                 path.addLine(to: CGPoint(x: size * 0.77, y: size / 2))
             }.stroke(Color.white.opacity(0.5), lineWidth: 0.7)
             Rectangle().fill(Color.white).frame(width: 4, height: size * 0.22).offset(y: -size * 0.39)
+            // La punta roja toca el anillo graduado en el índice superior.
+            // El disco gira -heading; por eso el indicador fijo señala el rumbo real.
             Image(systemName: "triangle.fill")
                 .font(.system(size: size * 0.045))
                 .foregroundStyle(.red)
-                .offset(y: -size * 0.34)
+                .offset(y: -size * 0.382)
         }
         .frame(width: size, height: size)
         .animation(.easeOut(duration: 0.12), value: compass.heading)
