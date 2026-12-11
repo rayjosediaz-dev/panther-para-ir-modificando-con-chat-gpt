@@ -1279,19 +1279,21 @@ private struct PantherEditionMenu: View {
 @MainActor
 private final class PantherCompassManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var heading: Double = 0
-    @Published var latitude: Double?
-    @Published var longitude: Double?
-    @Published var altitude: Double?
-    @Published var place = ""
+    @Published var latitude: Double? = 19.4352777778
+    @Published var longitude: Double? = -70.3891666667
+    @Published var altitude: Double? = 611.124
+    @Published var place = "Salcedo, Región Cibao Nordeste"
     @Published var permissionDenied = false
 
     private let manager = CLLocationManager()
     private let geocoder = CLGeocoder()
+    private var hasHeadingSample = false
 
     override init() {
         super.init()
         manager.delegate = self
-        manager.headingFilter = 1
+        manager.headingFilter = 3
+        manager.headingOrientation = .portrait
         manager.desiredAccuracy = kCLLocationAccuracyBest
     }
 
@@ -1322,8 +1324,22 @@ private final class PantherCompassManager: NSObject, ObservableObject, CLLocatio
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
-        let value = newHeading.trueHeading >= 0 ? newHeading.trueHeading : newHeading.magneticHeading
-        heading = (value + 360).truncatingRemainder(dividingBy: 360)
+        // No usar lecturas sin precisión válida: suelen provocar saltos bruscos.
+        guard newHeading.headingAccuracy >= 0, newHeading.headingAccuracy <= 25 else { return }
+
+        let raw = newHeading.trueHeading >= 0
+            ? newHeading.trueHeading
+            : newHeading.magneticHeading
+        let sample = (raw + 360).truncatingRemainder(dividingBy: 360)
+
+        // Filtro circular: suaviza el rumbo sin romper el cruce 359° -> 0°.
+        guard hasHeadingSample else {
+            heading = sample
+            hasHeadingSample = true
+            return
+        }
+        let delta = (sample - heading + 540).truncatingRemainder(dividingBy: 360) - 180
+        heading = (heading + delta * 0.22 + 360).truncatingRemainder(dividingBy: 360)
     }
 
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
@@ -1448,13 +1464,16 @@ private struct PantherCompassHomeView: View {
                 path.addLine(to: CGPoint(x: size * 0.77, y: size / 2))
             }.stroke(Color.white.opacity(0.5), lineWidth: 0.7)
             Rectangle().fill(Color.white).frame(width: 4, height: size * 0.22).offset(y: -size * 0.39)
+            // Indicador fijo tipo brújula Apple: punta hacia abajo, justo sobre el 0°.
+            // La rosa gira debajo; la aguja no gira con el teléfono.
             Image(systemName: "triangle.fill")
-                .font(.system(size: size * 0.045))
+                .font(.system(size: size * 0.052, weight: .bold))
+                .rotationEffect(.degrees(180))
                 .foregroundStyle(.red)
-                .offset(y: -size * 0.34)
+                .offset(y: -size * 0.465)
         }
         .frame(width: size, height: size)
-        .animation(.easeOut(duration: 0.12), value: compass.heading)
+        .animation(.linear(duration: 0.08), value: compass.heading)
     }
 }
 
