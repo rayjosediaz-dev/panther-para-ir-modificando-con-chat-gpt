@@ -1390,7 +1390,7 @@ private struct PantherCompassHomeView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let diameter = min(geo.size.width * 0.84, geo.size.height * 0.43)
+            let diameter = min(geo.size.width * 0.66, geo.size.height * 0.43)
             VStack(spacing: 0) {
                 Spacer(minLength: 24)
                 compassFace(size: diameter)
@@ -1454,6 +1454,12 @@ private struct PantherCompassHomeView: View {
                         .offset(y: -size * 0.27)
                         .rotationEffect(.degrees(Double(index) * 90))
                 }
+                // La punta roja acompaña la rosa y queda alineada con el 0°/Norte.
+                Image(systemName: "triangle.fill")
+                    .font(.system(size: size * 0.052, weight: .bold))
+                    .rotationEffect(.degrees(180))
+                    .foregroundStyle(.red)
+                    .offset(y: -size * 0.465)
             }
             .rotationEffect(.degrees(-compass.heading))
             Circle().fill(Color(white: 0.15)).frame(width: size * 0.30, height: size * 0.30)
@@ -1464,13 +1470,6 @@ private struct PantherCompassHomeView: View {
                 path.addLine(to: CGPoint(x: size * 0.77, y: size / 2))
             }.stroke(Color.white.opacity(0.5), lineWidth: 0.7)
             Rectangle().fill(Color.white).frame(width: 4, height: size * 0.22).offset(y: -size * 0.39)
-            // Indicador fijo tipo brújula Apple: punta hacia abajo, justo sobre el 0°.
-            // La rosa gira debajo; la aguja no gira con el teléfono.
-            Image(systemName: "triangle.fill")
-                .font(.system(size: size * 0.052, weight: .bold))
-                .rotationEffect(.degrees(180))
-                .foregroundStyle(.red)
-                .offset(y: -size * 0.465)
         }
         .frame(width: size, height: size)
         .animation(.linear(duration: 0.08), value: compass.heading)
