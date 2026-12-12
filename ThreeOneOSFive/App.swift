@@ -104,7 +104,7 @@ struct ThreeOneOSFiveApp: App {
                         PantherMandatoryUpdateView(downloadURL: versionGate.downloadURL, ipa: versionGate.ipa)
                     } else if pantherSession.role == nil {
                         ZStack {
-                            PantherCompassHomeView()
+                            Color(uiColor: .black).ignoresSafeArea()
                             if showKeyMenu {
                                 PantherLoginView(session: pantherSession)
                                     .transition(.opacity)
@@ -124,7 +124,7 @@ struct ThreeOneOSFiveApp: App {
                         }
                         .overlay {
                             if !showKeyMenu {
-                                FourFingerTripleTapRecognizer {
+                                ThreeFingerFourSecondPressRecognizer {
                                     withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
                                         showKeyMenu = true
                                     }
@@ -1458,8 +1458,8 @@ private struct PantherCompassHomeView: View {
     }
 }
 
-// Reconoce exactamente tres toques simultáneos de cuatro dedos sin mostrar controles.
-private struct FourFingerTripleTapRecognizer: UIViewRepresentable {
+// Gesto invisible: tres dedos apoyados sin interrupción durante cuatro segundos.
+private struct ThreeFingerFourSecondPressRecognizer: UIViewRepresentable {
     let onRecognized: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(onRecognized: onRecognized) }
@@ -1468,11 +1468,16 @@ private struct FourFingerTripleTapRecognizer: UIViewRepresentable {
         let view = UIView(frame: .zero)
         view.backgroundColor = .clear
         view.isUserInteractionEnabled = true
-        let recognizer = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handle))
-        recognizer.numberOfTouchesRequired = 4
-        recognizer.numberOfTapsRequired = 3
+        view.isMultipleTouchEnabled = true
+
+        let recognizer = UILongPressGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handle(_:))
+        )
+        recognizer.numberOfTouchesRequired = 3
+        recognizer.minimumPressDuration = 4.0
+        recognizer.allowableMovement = 15
         recognizer.cancelsTouchesInView = false
-        recognizer.delegate = context.coordinator
         view.addGestureRecognizer(recognizer)
         return view
     }
@@ -1481,11 +1486,15 @@ private struct FourFingerTripleTapRecognizer: UIViewRepresentable {
         context.coordinator.onRecognized = onRecognized
     }
 
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject {
         var onRecognized: () -> Void
-        init(onRecognized: @escaping () -> Void) { self.onRecognized = onRecognized }
-        @objc func handle() { onRecognized() }
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
+        init(onRecognized: @escaping () -> Void) {
+            self.onRecognized = onRecognized
+        }
+
+        @objc func handle(_ recognizer: UILongPressGestureRecognizer) {
+            guard recognizer.state == .began else { return }
+            onRecognized()
+        }
     }
 }
