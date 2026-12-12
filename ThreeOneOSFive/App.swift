@@ -711,7 +711,17 @@ final class PantherSession: ObservableObject {
         UIDevice.current.identifierForVendor?.uuidString ?? "unavailable-device"
     }
 
-    private func post(_ path: String, key: String) async throws -> (Data, Int) {
+    private var deviceModelDescription: String {
+        // "model" suele ser solo "iPhone"; añadimos el identificador real de hardware.
+        var systemInfo = utsname()
+        guard uname(&systemInfo) == 0 else { return UIDevice.current.model }
+        let identifier = withUnsafeBytes(of: &systemInfo.machine) { raw in
+            String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
+        }
+        return identifier.isEmpty ? UIDevice.current.model : "\(UIDevice.current.model) (\(identifier))"
+    }
+
+    private func post(_ path: String, key: String, deviceName: String? = nil) async throws -> (Data, Int) {
         guard let url = URL(string: apiBase + path), url.scheme == "https" else {
             throw PantherAPIError.message("La URL HTTPS de Panther Servidor no está configurada.")
         }
@@ -720,7 +730,15 @@ final class PantherSession: ObservableObject {
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(PantherVersionGate.buildNumber, forHTTPHeaderField: "X-App-Build")
-        request.httpBody = try JSONSerialization.data(withJSONObject: ["key": key, "device_id": deviceID])
+        var payload: [String: String] = ["key": key, "device_id": deviceID]
+        // Compartir el nombre y modelo solo cuando la persona lo ve y confirma en el login.
+        if path == "/v1/activate", let deviceName {
+            let cleanedName = String(deviceName.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120))
+            if !cleanedName.isEmpty { payload["device_name"] = cleanedName }
+            payload["device_model"] = String(deviceModelDescription.prefix(100))
+            payload["ios_version"] = String(UIDevice.current.systemVersion.prefix(40))
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw PantherAPIError.message("Respuesta HTTP no válida.")
@@ -776,14 +794,14 @@ final class PantherSession: ObservableObject {
         return image
     }
 
-    func activate(key: String, restored: Bool = false) async {
+    func activate(key: String, restored: Bool = false, deviceName: String? = nil) async {
         let enteredKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !enteredKey.isEmpty else { errorMessage = "Introduce una key."; return }
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
         do {
-            let (data, status) = try await post("/v1/activate", key: enteredKey)
+            let (data, status) = try await post("/v1/activate", key: enteredKey, deviceName: restored ? nil : deviceName)
             guard (200...299).contains(status) else {
                 errorMessage = status == 426 ? "Actualización obligatoria. Abre de nuevo la aplicación para consultar la versión." : message(data, status: status)
                 return
@@ -1019,6 +1037,8 @@ private struct PantherLoginView: View {
     @ObservedObject var session: PantherSession
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var key = ""
+    // iOS 16+ puede ocultar el nombre personalizado: permitir corregirlo manualmente.
+    @State private var deviceDisplayName = UIDevice.current.name
 
     // Los controles conservan proporciones y se centran sin estirar las imágenes.
     var body: some View {
@@ -1066,6 +1086,28 @@ private struct PantherLoginView: View {
                     .shadow(color: .cyan.opacity(0.75), radius: 8)
                     .position(x: 195, y: 447)
 
+                    HStack(spacing: 10) {
+                        Image(systemName: "iphone.gen3")
+                            .foregroundStyle(.cyan)
+                        TextField("Nombre de este iPhone", text: $deviceDisplayName)
+                            .textInputAutocapitalization(.words)
+                            .autocorrectionDisabled()
+                            .foregroundStyle(.white)
+                            .font(.system(size: 16))
+                    }
+                    .padding(.horizontal, 16)
+                    .frame(width: 350, height: 48)
+                    .background(Color.black.opacity(0.86), in: RoundedRectangle(cornerRadius: 15))
+                    .overlay(RoundedRectangle(cornerRadius: 15).stroke(Color.cyan.opacity(0.8), lineWidth: 1))
+                    .position(x: 195, y: 513)
+
+                    Text("Al entrar, se enviarán este nombre y el modelo a Panther. Si iOS muestra solo «iPhone», corrige el nombre según Ajustes > General > Información.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .multilineTextAlignment(.center)
+                        .frame(width: 348, height: 39)
+                        .position(x: 195, y: 563)
+
                     Group {
                         if session.expiredNotice {
                             Text("Key vencida")
@@ -1078,10 +1120,10 @@ private struct PantherLoginView: View {
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
                     .frame(width: 340, height: 34)
-                    .position(x: 195, y: 492)
+                    .position(x: 195, y: 604)
 
                     Button {
-                        Task { await session.activate(key: key) }
+                        Task { await session.activate(key: key, deviceName: deviceDisplayName) }
                     } label: {
                         Label(session.isLoading ? "Verificando..." : "Entrar",
                               systemImage: "rectangle.portrait.and.arrow.right")
@@ -1093,12 +1135,12 @@ private struct PantherLoginView: View {
                             .shadow(color: .cyan.opacity(0.9), radius: 9)
                     }
                     .disabled(session.isLoading)
-                    .position(x: 195, y: 550)
+                    .position(x: 195, y: 662)
 
                     Text("¿No tienes una Key?")
                         .font(.system(size: 18, weight: .bold))
                         .foregroundStyle(.white)
-                        .position(x: 195, y: 685)
+                        .position(x: 195, y: 738)
 
                     Link(destination: URL(string: "https://t.me/+6L89Qcso3w9kN2Yx")!) {
                         Label("Únete a mi Telegram", systemImage: "paperplane.fill")
@@ -1109,7 +1151,7 @@ private struct PantherLoginView: View {
                             .overlay(Capsule().stroke(Color.cyan, lineWidth: 2))
                             .shadow(color: .cyan.opacity(0.6), radius: 7)
                     }
-                    .position(x: 195, y: 735)
+                    .position(x: 195, y: 792)
                 }
                 .frame(width: 390, height: 844)
                 .scaleEffect(uiScale, anchor: .center)
