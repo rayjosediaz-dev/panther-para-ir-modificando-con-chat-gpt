@@ -103,8 +103,8 @@ struct PatchProjectsView: View {
             if selectedPatchTab == "PACK" {
                 return ["PACK", "HEAD", "CUELLO", "PECHO", "SINTURA"].contains(normalized)
             }
-            // NORMAL is a game-launch tab; keep the server patch categories unchanged.
-            return selectedPatchTab != "NORMAL" && normalized == selectedPatchTab
+            // NORMAL accepts server-authorized patches and keeps its Free Fire launch button.
+            return normalized == selectedPatchTab
         }.sorted { left, right in
             let a = avatarRank(left.name)
             let b = avatarRank(right.name)
@@ -481,9 +481,7 @@ struct PatchProjectsView: View {
                             remotePatchSlot(patch)
                         }
                         if orderedPublishedPatches.isEmpty {
-                            Text(selectedPatchTab == "NORMAL"
-                                 ? "Pulsa FREE FIRE NORMAL para abrir el juego."
-                                 : (pantherSession.catalogMessage ?? "No hay patches asignados a esta key en \(selectedPatchTab)."))
+                            Text(pantherSession.catalogMessage ?? "No hay patches asignados a esta key en \(selectedPatchTab).")
                                 .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(.white.opacity(0.8))
                                 .multilineTextAlignment(.center)
