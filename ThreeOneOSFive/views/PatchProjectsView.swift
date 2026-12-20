@@ -11,7 +11,9 @@ private enum PatchPackagePickerPolicy {
 struct PatchProjectsView: View {
     let ghostTheme: Bool
     @Environment(\.pantherSelectedGame) private var selectedGame
-    private var launchGame: PantherGameChoice { selectedGame ?? .freeFireMax }
+    private var launchGame: PantherGameChoice {
+        selectedPatchTab == "NORMAL" ? .freeFire : .freeFireMax
+    }
     @Environment(\.appLanguage) private var language
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var draftCoordinator: PatchDraftCoordinator
@@ -101,7 +103,8 @@ struct PatchProjectsView: View {
             if selectedPatchTab == "PACK" {
                 return ["PACK", "HEAD", "CUELLO", "PECHO", "SINTURA"].contains(normalized)
             }
-            return normalized == selectedPatchTab
+            // NORMAL is a game-launch tab; keep the server patch categories unchanged.
+            return selectedPatchTab != "NORMAL" && normalized == selectedPatchTab
         }.sorted { left, right in
             let a = avatarRank(left.name)
             let b = avatarRank(right.name)
@@ -600,16 +603,16 @@ struct PatchProjectsView: View {
 
     private var patchCategoryTabs: some View {
         HStack(spacing: 8) {
-            ForEach(["PACK", "PJ", "ARM"], id: \.self) { category in
+            ForEach(["PACK", "PJ", "ARM", "NORMAL"], id: \.self) { category in
                 Button {
                     selectedPatchTab = category
                 } label: {
                     VStack(spacing: 5) {
-                        Image(systemName: category == "PACK" ? "square.stack.fill" : category == "PJ" ? "person.fill" : "shippingbox.fill")
+                        Image(systemName: category == "PACK" ? "square.stack.fill" : category == "PJ" ? "person.fill" : category == "ARM" ? "shippingbox.fill" : "gamecontroller.fill")
                             .font(.system(size: 22, weight: .semibold))
                             .foregroundStyle(themeAccent)
                         Text(category)
-                            .font(.system(size: 17, weight: .bold))
+                            .font(.system(size: category == "NORMAL" ? 13 : 17, weight: .bold))
                             .foregroundStyle(.white)
                     }
                     .frame(maxWidth: .infinity)
