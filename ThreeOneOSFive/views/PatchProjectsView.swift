@@ -608,10 +608,23 @@ struct PatchProjectsView: View {
                     selectedPatchTab = category
                 } label: {
                     VStack(spacing: 5) {
-                        Image(systemName: category == "PACK" ? "square.stack.fill" : category == "PJ" ? "person.fill" : category == "ARM" ? "shippingbox.fill" : "gamecontroller.fill")
-                            .font(.system(size: 22, weight: .semibold))
-                            .foregroundStyle(themeAccent)
-                        Text(category)
+                        Group {
+                            if category == "ARM" {
+                                Path { p in
+                                    p.move(to: CGPoint(x: 1, y: 5))
+                                    p.addLines([CGPoint(x: 8, y: 5), CGPoint(x: 8, y: 2), CGPoint(x: 25, y: 2), CGPoint(x: 25, y: 5), CGPoint(x: 32, y: 5), CGPoint(x: 32, y: 10), CGPoint(x: 21, y: 10), CGPoint(x: 23, y: 19), CGPoint(x: 17, y: 19), CGPoint(x: 14, y: 10), CGPoint(x: 10, y: 10), CGPoint(x: 8, y: 16), CGPoint(x: 3, y: 16), CGPoint(x: 5, y: 10), CGPoint(x: 1, y: 10)])
+                                    p.closeSubpath()
+                                }
+                                .fill(themeAccent)
+                                .frame(width: 33, height: 22)
+                                .accessibilityHidden(true)
+                            } else {
+                                Image(systemName: category == "PJ" ? "person.fill" : "gamecontroller.fill")
+                                    .font(.system(size: 22, weight: .semibold))
+                                    .foregroundStyle(themeAccent)
+                            }
+                        }
+                        Text(category == "PACK" ? "MAX" : category)
                             .font(.system(size: category == "NORMAL" ? 13 : 17, weight: .bold))
                             .foregroundStyle(.white)
                     }
