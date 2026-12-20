@@ -481,7 +481,9 @@ struct PatchProjectsView: View {
                             remotePatchSlot(patch)
                         }
                         if orderedPublishedPatches.isEmpty {
-                            Text(pantherSession.catalogMessage ?? "No hay patches asignados a esta key en \(selectedPatchTab).")
+                            Text(selectedPatchTab == "NORMAL"
+                                 ? "Pulsa FREE FIRE NORMAL para abrir el juego."
+                                 : (pantherSession.catalogMessage ?? "No hay patches asignados a esta key en \(selectedPatchTab)."))
                                 .font(.system(size: 15, weight: .medium))
                                 .foregroundStyle(.white.opacity(0.8))
                                 .multilineTextAlignment(.center)
@@ -514,10 +516,8 @@ struct PatchProjectsView: View {
                             VStack(alignment: .leading, spacing: 0) {
                                 Text("FREE FIRE")
                                     .font(.system(size: 17, weight: .black, design: .rounded))
-                                if launchGame == .freeFireMax {
-                                    Text("MAX")
-                                        .font(.system(size: 12, weight: .black, design: .rounded))
-                                }
+                                Text(launchGame == .freeFireMax ? "MAX" : "NORMAL")
+                                    .font(.system(size: 12, weight: .black, design: .rounded))
                             }
                             .foregroundStyle(themeAccent)
                             Image(systemName: "bolt.fill")
