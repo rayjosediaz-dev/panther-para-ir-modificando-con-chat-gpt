@@ -509,6 +509,7 @@ struct PatchProjectsView: View {
                             .background(themePanel, in: RoundedRectangle(cornerRadius: 18))
                             .overlay(RoundedRectangle(cornerRadius: 18).stroke(themeAccent, lineWidth: 2))
                     }
+                    if selectedPatchTab != "PJ" && selectedPatchTab != "ARM" {
                     Button(action: openSelectedGame) {
                         HStack(spacing: 5) {
                             VStack(alignment: .leading, spacing: 0) {
@@ -537,6 +538,7 @@ struct PatchProjectsView: View {
                         .overlay(RoundedRectangle(cornerRadius: 18).stroke(themeAccent, lineWidth: 2))
                     }
                     .accessibilityLabel("Abrir \(launchGame.title)")
+                    }
                 }
                 .shadow(color: themeAccent.opacity(0.75), radius: 8)
                 Spacer().frame(height: 35)
