@@ -71,6 +71,8 @@ struct ThreeOneOSFiveApp: App {
     @AppStorage(AppLanguage.storageKey) private var languageCode = AppLanguage.english.rawValue
     @State private var showOnboarding = false
     @State private var showKeyMenu = false
+    // La pantalla negra permanece hasta dibujar una L en cada apertura.
+    @State private var didUnlockLaunchScreen = false
     @State private var showPantherNotificationIntro = false
     @AppStorage("PantherNotificationIntroSeen") private var notificationIntroSeen = false
     @State private var showAttribution = false
@@ -102,35 +104,22 @@ struct ThreeOneOSFiveApp: App {
                 Group {
                     if versionGate.updateRequired {
                         PantherMandatoryUpdateView(downloadURL: versionGate.downloadURL, ipa: versionGate.ipa)
+                    } else if !didUnlockLaunchScreen {
+                        ZStack {
+                            Color.black.ignoresSafeArea()
+                            PantherLGestureRecognizer {
+                                guard !didUnlockLaunchScreen else { return }
+                                didUnlockLaunchScreen = true
+                                showKeyMenu = true
+                                Task { await pantherSession.restoreSavedKey() }
+                            }
+                            .ignoresSafeArea()
+                        }
                     } else if pantherSession.role == nil {
                         ZStack {
-                            Color(uiColor: .black).ignoresSafeArea()
-                            if showKeyMenu {
-                                PantherLoginView(session: pantherSession)
-                                    .transition(.opacity)
-                                    .overlay(alignment: .topTrailing) {
-                                        Button {
-                                            withAnimation(.easeInOut(duration: 0.2)) { showKeyMenu = false }
-                                        } label: {
-                                            Image(systemName: "xmark.circle.fill")
-                                                .font(.system(size: 30))
-                                                .foregroundStyle(.white.opacity(0.85))
-                                                .padding(18)
-                                        }
-                                        .accessibilityLabel("Cerrar menú de Key")
-                                    }
-                                    .zIndex(2)
-                            }
-                        }
-                        .overlay {
-                            if !showKeyMenu {
-                                ThreeFingerFourSecondPressRecognizer {
-                                    withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
-                                        showKeyMenu = true
-                                    }
-                                }
-                                .allowsHitTesting(true)
-                            }
+                            Color.black.ignoresSafeArea()
+                            PantherLoginView(session: pantherSession)
+                                .transition(.opacity)
                         }
                     } else {
                         ContentView()
@@ -187,10 +176,8 @@ struct ThreeOneOSFiveApp: App {
                 )
             }
             .task {
+                // No validar ni entrar antes de que el usuario dibuje la L.
                 await versionGate.check()
-                if !versionGate.updateRequired {
-                    await pantherSession.restoreSavedKey()
-                }
             }
             .task {
                 while !Task.isCancelled {
@@ -1458,26 +1445,28 @@ private struct PantherCompassHomeView: View {
     }
 }
 
-// Gesto invisible: tres dedos apoyados sin interrupción durante cuatro segundos.
-private struct ThreeFingerFourSecondPressRecognizer: UIViewRepresentable {
+// Gesto invisible de una sola línea continua en forma de L:
+// trazo vertical hacia abajo seguido de trazo horizontal hacia la derecha.
+// No muestra guías ni trazos sobre el fondo negro.
+private struct PantherLGestureRecognizer: UIViewRepresentable {
     let onRecognized: () -> Void
 
-    func makeCoordinator() -> Coordinator { Coordinator(onRecognized: onRecognized) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onRecognized: onRecognized)
+    }
 
     func makeUIView(context: Context) -> UIView {
         let view = UIView(frame: .zero)
         view.backgroundColor = .clear
         view.isUserInteractionEnabled = true
-        view.isMultipleTouchEnabled = true
 
-        let recognizer = UILongPressGestureRecognizer(
+        let recognizer = UIPanGestureRecognizer(
             target: context.coordinator,
             action: #selector(Coordinator.handle(_:))
         )
-        recognizer.numberOfTouchesRequired = 3
-        recognizer.minimumPressDuration = 4.0
-        recognizer.allowableMovement = 15
-        recognizer.cancelsTouchesInView = false
+        recognizer.minimumNumberOfTouches = 1
+        recognizer.maximumNumberOfTouches = 1
+        recognizer.cancelsTouchesInView = true
         view.addGestureRecognizer(recognizer)
         return view
     }
@@ -1488,13 +1477,75 @@ private struct ThreeFingerFourSecondPressRecognizer: UIViewRepresentable {
 
     final class Coordinator: NSObject {
         var onRecognized: () -> Void
+        private var points: [CGPoint] = []
+
         init(onRecognized: @escaping () -> Void) {
             self.onRecognized = onRecognized
         }
 
-        @objc func handle(_ recognizer: UILongPressGestureRecognizer) {
-            guard recognizer.state == .began else { return }
-            onRecognized()
+        @objc func handle(_ recognizer: UIPanGestureRecognizer) {
+            switch recognizer.state {
+            case .began:
+                points = [recognizer.location(in: recognizer.view)]
+            case .changed:
+                let point = recognizer.location(in: recognizer.view)
+                if let last = points.last, hypot(point.x - last.x, point.y - last.y) >= 4 {
+                    points.append(point)
+                }
+            case .ended:
+                points.append(recognizer.location(in: recognizer.view))
+                if Self.isL(points) { onRecognized() }
+                points.removeAll()
+            case .cancelled, .failed:
+                points.removeAll()
+            default:
+                break
+            }
+        }
+
+        private static func isL(_ points: [CGPoint]) -> Bool {
+            guard points.count >= 6,
+                  let first = points.first,
+                  let last = points.last else { return false }
+
+            // Una L: bajar claramente, girar una vez, avanzar hacia la derecha.
+            let minVertical: CGFloat = 90
+            let minHorizontal: CGFloat = 70
+            guard last.y - first.y >= minVertical,
+                  last.x - first.x >= minHorizontal else { return false }
+
+            for cornerIndex in 2..<(points.count - 2) {
+                let corner = points[cornerIndex]
+                let vertical = corner.y - first.y
+                let horizontal = last.x - corner.x
+
+                guard vertical >= minVertical, horizontal >= minHorizontal else { continue }
+                guard abs(corner.x - first.x) <= max(32, vertical * 0.28),
+                      abs(last.y - corner.y) <= max(32, horizontal * 0.28) else { continue }
+
+                var verticalLength: CGFloat = 0
+                var horizontalLength: CGFloat = 0
+                var backwardsLength: CGFloat = 0
+
+                for index in 1..<points.count {
+                    let dx = points[index].x - points[index - 1].x
+                    let dy = points[index].y - points[index - 1].y
+                    if index <= cornerIndex {
+                        verticalLength += max(0, dy)
+                        backwardsLength += max(0, -dy) + abs(dx) * 0.4
+                    } else {
+                        horizontalLength += max(0, dx)
+                        backwardsLength += max(0, -dx) + abs(dy) * 0.4
+                    }
+                }
+
+                if verticalLength >= minVertical,
+                   horizontalLength >= minHorizontal,
+                   backwardsLength <= (verticalLength + horizontalLength) * 0.22 {
+                    return true
+                }
+            }
+            return false
         }
     }
 }
