@@ -689,7 +689,7 @@ struct PatchProjectsView: View {
     }
 
     private func remotePackageKey(_ remoteID: String) -> String {
-        "panther.patch.remotePackageID.\\(remoteID)"
+        "panther.patch.remotePackageID.\(remoteID)"
     }
 
     private func localPackage(for patch: PantherPatch) -> PatchLibraryItem? {
