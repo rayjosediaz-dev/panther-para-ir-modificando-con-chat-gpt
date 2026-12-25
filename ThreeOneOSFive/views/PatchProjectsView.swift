@@ -680,18 +680,32 @@ struct PatchProjectsView: View {
         .disabled(busy)
     }
 
+    // Cada entrada remota conserva la identidad del paquete descargado, no su nombre.
+    // Esto evita confundir dos patches distintos con el mismo nombre visible.
+    private func remotePackageID(_ patch: PantherPatch) -> UUID? {
+        guard let raw = UserDefaults.standard.string(forKey: remotePackageKey(patch.id)),
+              let id = UUID(uuidString: raw) else { return nil }
+        return id
+    }
+
+    private func remotePackageKey(_ remoteID: String) -> String {
+        "panther.patch.remotePackageID.\\(remoteID)"
+    }
+
+    private func localPackage(for patch: PantherPatch) -> PatchLibraryItem? {
+        guard let id = remotePackageID(patch) else { return nil }
+        return store.items.first { $0.id == id }
+    }
+
     // La lista visible procede exclusivamente del servidor. Los paquetes no vienen en la IPA.
     private func remotePatchSlot(_ patch: PantherPatch) -> some View {
-        let local = store.items.first {
-            ($0.project?.name ?? $0.packageURL.deletingPathExtension().lastPathComponent)
-                .caseInsensitiveCompare(patch.name) == .orderedSame
-        }
+        let local = localPackage(for: patch)
         let active = local.map { DevicePatchService.latestReceipt(projectID: $0.id) != nil } ?? false
-        let busy = busyRemoteIDs.contains(patch.id)
+        let busy = busyRemoteIDs.contains(patch.id) || (local.map { busyPatchIDs.contains($0.id) } ?? false)
         return Button {
             guard !busy else { return }
             if let local, active {
-                togglePatch(local)
+                togglePatch(local, remoteID: patch.id)
             } else {
                 Task { await downloadAndActivate(patch) }
             }
@@ -735,8 +749,20 @@ struct PatchProjectsView: View {
                 patchActionMessage = "El patch requiere contraseña para importarse."
                 return
             }
-            let decoded = try PatchPackageCodec.decode(data, password: nil)
+            // El paquete tiene su propio UUID interno. Nunca se identifica por el nombre.
+            if let mappedID = remotePackageID(patch), mappedID != summary.packageID {
+                patchActionMessage = "El identificador del paquete cambió. No se activó para evitar modificar otro patch."
+                return
+            }
+            // Un recibo pendiente o aplicado impide volver a escribir sobre una activación anterior.
+            guard DevicePatchService.latestReceipt(projectID: summary.packageID) == nil else {
+                UserDefaults.standard.set(summary.packageID.uuidString, forKey: remotePackageKey(patch.id))
+                store.reload()
+                patchRefreshToken += 1
+                return
+            }
             let previous = store.items.first { $0.id == summary.packageID }?.packageURL
+            let decoded = try PatchPackageCodec.decode(data, password: nil)
             try PatchProjectLibrary.installImportedPackage(data: data, decoded: decoded,
                                                            summary: summary, existingURL: previous)
             store.reload()
@@ -745,9 +771,23 @@ struct PatchProjectsView: View {
                 patchActionMessage = "No se pudo preparar el patch descargado."
                 return
             }
+            // Reserva también el ID local para evitar activaciones simultáneas de paquetes compartidos.
+            guard !busyPatchIDs.contains(item.id) else { return }
+            busyPatchIDs.insert(item.id)
+            defer { busyPatchIDs.remove(item.id) }
             let prepared = item.summary.schemaVersion >= 2
                 ? try PatchProjectLibrary.synchronizeWorkspace(item: item) : project
-            _ = try DevicePatchService.apply(project: prepared)
+            guard DevicePatchService.latestReceipt(projectID: item.id) == nil else {
+                patchActionMessage = "Este paquete ya estaba activado."
+                return
+            }
+            let receipt = try DevicePatchService.apply(project: prepared)
+            guard receipt.projectID == item.id,
+                  DevicePatchService.latestReceipt(projectID: item.id) != nil else {
+                patchActionMessage = "No se pudo confirmar la activación del paquete."
+                return
+            }
+            UserDefaults.standard.set(item.id.uuidString, forKey: remotePackageKey(patch.id))
             PantherFeedbackAudio.play("opcion_activada")
             store.reload()
             patchRefreshToken += 1
@@ -756,14 +796,16 @@ struct PatchProjectsView: View {
         }
     }
 
-    private func togglePatch(_ item: PatchLibraryItem) {
-        guard !busyPatchIDs.contains(item.id) else { return }
+    private func togglePatch(_ item: PatchLibraryItem, remoteID: String? = nil) {
+        guard !busyPatchIDs.contains(item.id),
+              remoteID.map({ !busyRemoteIDs.contains($0) }) ?? true else { return }
         let currentReceipt = DevicePatchService.latestReceipt(projectID: item.id)
         guard currentReceipt != nil || item.project != nil else {
             patchActionMessage = "El paquete no contiene un proyecto válido para aplicar."
             return
         }
         busyPatchIDs.insert(item.id)
+        if let remoteID { busyRemoteIDs.insert(remoteID) }
         Task.detached(priority: .userInitiated) {
             do {
                 if let receipt = currentReceipt {
@@ -772,17 +814,26 @@ struct PatchProjectsView: View {
                     let prepared = item.summary.schemaVersion >= 2
                         ? try PatchProjectLibrary.synchronizeWorkspace(item: item)
                         : project
+                    guard DevicePatchService.latestReceipt(projectID: item.id) == nil else {
+                        throw PatchPackageError.applyFailed
+                    }
                     _ = try DevicePatchService.apply(project: prepared)
+                }
+                let nowActive = DevicePatchService.latestReceipt(projectID: item.id) != nil
+                guard nowActive == (currentReceipt == nil) else {
+                    throw currentReceipt == nil ? PatchPackageError.applyFailed : PatchPackageError.restoreFailed
                 }
                 await MainActor.run {
                     PantherFeedbackAudio.play(currentReceipt != nil ? "opcion_desactivada" : "opcion_activada")
                     store.reload()
                     busyPatchIDs.remove(item.id)
+                    if let remoteID { busyRemoteIDs.remove(remoteID) }
                     patchRefreshToken += 1
                 }
             } catch {
                 await MainActor.run {
                     busyPatchIDs.remove(item.id)
+                    if let remoteID { busyRemoteIDs.remove(remoteID) }
                     patchActionMessage = "No se pudo completar la operación: \(error.localizedDescription)"
                 }
             }
