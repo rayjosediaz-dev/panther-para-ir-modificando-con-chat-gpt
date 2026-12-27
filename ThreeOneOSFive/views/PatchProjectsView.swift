@@ -688,6 +688,9 @@ struct PatchProjectsView: View {
         return id
     }
 
+    // A remote publication owns its own local package. The server may publish
+    // the same .3105 payload (and embedded UUID) under multiple remote IDs.
+    // Sharing that UUID caused NORMAL/MAX buttons to toggle each other.
     private func remotePackageKey(_ remoteID: String) -> String {
         "panther.patch.remotePackageID.\(remoteID)"
     }
@@ -695,6 +698,13 @@ struct PatchProjectsView: View {
     private func localPackage(for patch: PantherPatch) -> PatchLibraryItem? {
         guard let id = remotePackageID(patch) else { return nil }
         return store.items.first { $0.id == id }
+    }
+
+    private func remoteIDsUsingPackage(_ packageID: UUID, excluding remoteID: String) -> [String] {
+        pantherSession.publishedPatches.compactMap { other in
+            guard other.id != remoteID, remotePackageID(other) == packageID else { return nil }
+            return other.id
+        }
     }
 
     // La lista visible procede exclusivamente del servidor. Los paquetes no vienen en la IPA.
@@ -749,34 +759,75 @@ struct PatchProjectsView: View {
                 patchActionMessage = "El patch requiere contraseña para importarse."
                 return
             }
-            // El paquete tiene su propio UUID interno. Nunca se identifica por el nombre.
-            if let mappedID = remotePackageID(patch), mappedID != summary.packageID {
-                patchActionMessage = "El identificador del paquete cambió. No se activó para evitar modificar otro patch."
-                return
+
+            // Each publication must have a distinct project ID, including older
+            // NORMAL/MAX publications created from the very same .3105 file.
+            // Never overwrite a different publication's package or receipt.
+            let decoded = try PatchPackageCodec.decode(data, password: nil)
+            let mappedID = remotePackageID(patch)
+            let ownedID: UUID
+            if let mappedID {
+                ownedID = mappedID
+            } else if store.items.contains(where: { $0.id == summary.packageID })
+                        || pantherSession.publishedPatches.contains(where: {
+                            $0.id != patch.id && remotePackageID($0) == summary.packageID
+                        }) {
+                ownedID = UUID()
+            } else {
+                ownedID = summary.packageID
             }
-            // Un recibo pendiente o aplicado impide volver a escribir sobre una activación anterior.
-            guard DevicePatchService.latestReceipt(projectID: summary.packageID) == nil else {
-                UserDefaults.standard.set(summary.packageID.uuidString, forKey: remotePackageKey(patch.id))
+
+            if DevicePatchService.latestReceipt(projectID: ownedID) != nil {
+                // A previously active publication remains its own activation.
+                UserDefaults.standard.set(ownedID.uuidString, forKey: remotePackageKey(patch.id))
                 store.reload()
                 patchRefreshToken += 1
                 return
             }
-            let previous = store.items.first { $0.id == summary.packageID }?.packageURL
-            let decoded = try PatchPackageCodec.decode(data, password: nil)
-            try PatchProjectLibrary.installImportedPackage(data: data, decoded: decoded,
-                                                           summary: summary, existingURL: previous)
+
+            let conflictingIDs = remoteIDsUsingPackage(ownedID, excluding: patch.id)
+            guard conflictingIDs.isEmpty else {
+                patchActionMessage = "Este patch comparte una activación antigua con otro apartado. Apaga primero el patch anterior para separarlos de forma segura."
+                return
+            }
+
+            let incomingProject: PatchProject
+            let incomingData: Data
+            let incomingSummary: PatchPackageSummary
+            let incomingDecoded: DecodedPatchPackage
+            if ownedID == summary.packageID {
+                incomingProject = decoded.project
+                incomingData = data
+                incomingSummary = summary
+                incomingDecoded = decoded
+            } else {
+                var copy = decoded.project
+                copy.id = ownedID
+                incomingProject = copy
+                let encoded = try PatchPackageCodec.encodeNew(project: copy, password: nil)
+                incomingData = encoded.data
+                incomingSummary = try PatchPackageCodec.inspect(encoded.data)
+                incomingDecoded = try PatchPackageCodec.decode(encoded.data, password: nil)
+            }
+
+            let previous = store.items.first(where: { $0.id == ownedID })?.packageURL
+            try PatchProjectLibrary.installImportedPackage(
+                data: incomingData,
+                decoded: incomingDecoded,
+                summary: incomingSummary,
+                existingURL: previous
+            )
             store.reload()
-            guard let item = store.items.first(where: { $0.id == summary.packageID }),
+            guard let item = store.items.first(where: { $0.id == ownedID }),
                   let project = item.project else {
                 patchActionMessage = "No se pudo preparar el patch descargado."
                 return
             }
-            // Reserva también el ID local para evitar activaciones simultáneas de paquetes compartidos.
             guard !busyPatchIDs.contains(item.id) else { return }
             busyPatchIDs.insert(item.id)
             defer { busyPatchIDs.remove(item.id) }
             let prepared = item.summary.schemaVersion >= 2
-                ? try PatchProjectLibrary.synchronizeWorkspace(item: item) : project
+                ? try PatchProjectLibrary.synchronizeWorkspace(item: item) : incomingProject
             guard DevicePatchService.latestReceipt(projectID: item.id) == nil else {
                 patchActionMessage = "Este paquete ya estaba activado."
                 return
