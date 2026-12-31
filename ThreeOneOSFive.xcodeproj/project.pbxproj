@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		3105VOICE200 /* PantherPatchVoiceControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3105VOICE100; };
 
 		31AF102 /* welcome_baby.m4a in Resources */ = {isa = PBXBuildFile; fileRef = 31AF002; };
 		31AF101 /* opcion_desactivada.m4a in Resources */ = {isa = PBXBuildFile; fileRef = 31AF001; };
@@ -76,6 +77,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		3105VOICE100 /* PantherPatchVoiceControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PantherPatchVoiceControl.swift; sourceTree = "<group>"; };
 
 		31AF002 /* welcome_baby.m4a */ = {isa = PBXFileReference; lastKnownFileType = file; path = Sounds/welcome_baby.m4a; sourceTree = "<group>"; };
 		31AF001 /* opcion_desactivada.m4a */ = {isa = PBXFileReference; lastKnownFileType = file; path = Sounds/opcion_desactivada.m4a; sourceTree = "<group>"; };
@@ -263,6 +265,7 @@
 				3105B118 /* DevicePatchService.swift */,
 				3105B119 /* PatchProjectLibrary.swift */,
 				3105B120 /* PatchProjectStore.swift */,
+				3105VOICE100 /* PantherPatchVoiceControl.swift */,
 				3105G103 /* PatchWorkspaceService.swift */,
 				3105H100 /* AppTabNavigationState.swift */,
 				3105C100 /* PatchDraftService.swift */,
@@ -406,6 +409,7 @@
 				3105B219,
 				3105B220,
 				3105B221,
+				3105VOICE200,
 				3105B222,
 				3105C200,
 				3105C201,

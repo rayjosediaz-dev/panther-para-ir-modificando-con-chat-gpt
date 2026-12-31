@@ -54,6 +54,10 @@
 	<true/>
 	<key>MinimumOSVersion</key>
 	<string>16.0</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>El micrófono permite dar órdenes para encender o apagar tus patches cuando pulses el botón de voz.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Reconocer órdenes de voz en español para controlar los patches visibles.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Tu ubicación se utiliza para calcular el norte verdadero y mostrar tu ubicación.</string>
 	<key>NSDocumentsFolderUsageDescription</key>
