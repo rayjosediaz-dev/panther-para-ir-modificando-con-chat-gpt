@@ -14,15 +14,18 @@ final class PantherPatchVoiceControl: ObservableObject {
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     private var finalized = false
+    private var listeningGeneration = 0
 
     func start() {
         guard !isListening else { return }
         errorMessage = nil
         recognizedPhrase = ""
+        listeningGeneration += 1
+        let generation = listeningGeneration
         SFSpeechRecognizer.requestAuthorization { [weak self] speechStatus in
-            AVAudioApplication.requestRecordPermission { allowed in
+            AVAudioSession.sharedInstance().requestRecordPermission { allowed in
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self, generation == self.listeningGeneration else { return }
                     guard speechStatus == .authorized && allowed else {
                         self.errorMessage = "Autoriza el micrófono y el reconocimiento de voz en Ajustes."
                         return
@@ -74,6 +77,8 @@ final class PantherPatchVoiceControl: ObservableObject {
     }
 
     func stop() {
+        listeningGeneration += 1
+        finalized = true
         if audioEngine.isRunning { audioEngine.stop() }
         audioEngine.inputNode.removeTap(onBus: 0)
         request?.endAudio()
