@@ -1,6 +1,8 @@
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import Speech
+import AVFoundation
 
 private enum PatchPackagePickerPolicy {
     static let packageType = UTType(filenameExtension: "3105") ?? .data
@@ -36,6 +38,7 @@ struct PatchProjectsView: View {
     @State private var showCreate = false
     @State private var showImporter = false
     @State private var searchText = ""
+    @StateObject private var voiceControl = PantherPatchVoiceControl()
     @State private var busyPatchIDs: Set<UUID> = []
     @State private var busyRemoteIDs: Set<String> = []
     @State private var patchActionMessage: String?
@@ -291,6 +294,11 @@ struct PatchProjectsView: View {
             countdownNow = now
             pantherSession.checkExpiry()
         }
+        .onChange(of: voiceControl.recognizedPhrase) { phrase in
+            guard !phrase.isEmpty else { return }
+            handleVoiceCommand(phrase)
+        }
+        .onDisappear { voiceControl.stop() }
         .toolbar(.hidden, for: .navigationBar)
         .statusBarHidden(true)
         .background(Color.black.ignoresSafeArea())
@@ -424,6 +432,25 @@ struct PatchProjectsView: View {
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
                     Spacer()
+                    Button {
+                        if voiceControl.isListening {
+                            voiceControl.stop()
+                        } else {
+                            voiceControl.start()
+                        }
+                    } label: {
+                        Image(systemName: voiceControl.isListening ? "mic.fill" : "mic")
+                            .font(.system(size: 23, weight: .bold))
+                            .foregroundStyle(voiceControl.isListening ? themeAccent : .white)
+                            .frame(width: 48, height: 48)
+                            .background(Color.black.opacity(0.72), in: Circle())
+                            .overlay(Circle().stroke(themeAccent, lineWidth: 2))
+                    }
+                    .accessibilityLabel(voiceControl.isListening ? "Detener control por voz" : "Activar control por voz")
+                    .accessibilityHint("Di encender o apagar seguido del nombre de un patch")
+                    .onChange(of: voiceControl.errorMessage) { message in
+                        if let message { patchActionMessage = message }
+                    }
                     Button {
                         pendingBackground = selectedBackground
                         showBackgroundPicker = true
@@ -682,6 +709,47 @@ struct PatchProjectsView: View {
 
     // Cada entrada remota conserva la identidad del paquete descargado, no su nombre.
     // Esto evita confundir dos patches distintos con el mismo nombre visible.
+    // Solo órdenes explícitas; no ejecutar nombres ambiguos ni cambiar licencias.
+    private func handleVoiceCommand(_ phrase: String) {
+        let words = phrase.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es"))
+            .lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+        guard let verb = words.first else { return }
+        let activate: Bool
+        switch verb {
+        case "encender", "activar", "enciende", "activa": activate = true
+        case "apagar", "desactivar", "apaga", "desactiva": activate = false
+        default:
+            patchActionMessage = "Di: encender o apagar seguido del nombre del patch."
+            return
+        }
+        let name = words.dropFirst().joined(separator: " ")
+        guard !name.isEmpty else {
+            patchActionMessage = "Indica el nombre del patch, por ejemplo: encender cuello."
+            return
+        }
+        let matches = orderedPublishedPatches.filter {
+            $0.name.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es"))
+                .lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).joined(separator: " ") == name
+        }
+        guard matches.count == 1, let patch = matches.first else {
+            patchActionMessage = matches.isEmpty ? "No hay un patch con ese nombre en esta pestaña." : "Hay varios patches con ese nombre; usa el botón para elegir."
+            return
+        }
+        let local = localPackage(for: patch)
+        let active = local.map { DevicePatchService.latestReceipt(projectID: $0.id) != nil } ?? false
+        guard active != activate else {
+            patchActionMessage = activate ? "Ese patch ya está encendido." : "Ese patch ya está apagado."
+            return
+        }
+        if let local, active {
+            togglePatch(local, remoteID: patch.id)
+        } else if activate, !busyRemoteIDs.contains(patch.id) {
+            Task { await downloadAndActivate(patch) }
+        } else {
+            patchActionMessage = "No se encontró una activación local para apagar."
+        }
+    }
+
     private func remotePackageID(_ patch: PantherPatch) -> UUID? {
         guard let raw = UserDefaults.standard.string(forKey: remotePackageKey(patch.id)),
               let id = UUID(uuidString: raw) else { return nil }
