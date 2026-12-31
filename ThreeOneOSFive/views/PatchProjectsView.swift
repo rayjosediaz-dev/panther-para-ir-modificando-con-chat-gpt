@@ -298,6 +298,9 @@ struct PatchProjectsView: View {
             guard !phrase.isEmpty else { return }
             handleVoiceCommand(phrase)
         }
+        .onChange(of: voiceControl.errorMessage) { message in
+            if let message { patchActionMessage = message }
+        }
         .onDisappear { voiceControl.stop() }
         .toolbar(.hidden, for: .navigationBar)
         .statusBarHidden(true)
@@ -448,9 +451,7 @@ struct PatchProjectsView: View {
                     }
                     .accessibilityLabel(voiceControl.isListening ? "Detener control por voz" : "Activar control por voz")
                     .accessibilityHint("Di encender o apagar seguido del nombre de un patch")
-                    .onChange(of: voiceControl.errorMessage) { message in
-                        if let message { patchActionMessage = message }
-                    }
+
                     Button {
                         pendingBackground = selectedBackground
                         showBackgroundPicker = true
